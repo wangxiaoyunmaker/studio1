@@ -24,12 +24,8 @@
 <div id="layout">
   <aside id="sidebar">
     <section>
-      <h3>高亮类别 <span class="hint">按句子在回答中的功能分三类（组织句、客套话等不高亮）。勾选 = 当前这条回答里显示这一类；滑块 = 这一类显示前 X% 重要的句子，对所有回答生效</span></h3>
+      <h3>高亮类别 <span class="hint">每类显示前 X% 重要的句子</span></h3>
       <div id="catPanel"></div>
-    </section>
-    <section>
-      <label class="row"><input type="checkbox" id="foldToggle"> 只看高亮（折叠其余句子）</label>
-      <label class="row"><input type="checkbox" id="labelToggle"> 在每句前显示模型给的类别和重要度</label>
     </section>
     <section>
       <h3>回看融合 <span class="hint">旧回答的高亮 = AI 判断 + 你的注视</span></h3>
@@ -46,16 +42,22 @@
       </div>
     </section>
     <section>
-      <h3>我的阅读画像 <span class="hint">根据注视自动统计，跨会话累积；每项都可以手动改，手动设置优先</span></h3>
+      <h3>我的阅读画像 <span class="hint">跨会话累积，用于个性化</span></h3>
       <div id="profilePanel"></div>
-      <div class="row" style="margin-top:6px"><button id="btnResetProfile" class="small">清空自动统计</button><button id="btnClearEdit" class="small">清除手动设置</button></div>
+      <button id="btnResetProfile" class="small">重置画像</button>
     </section>
   </aside>
 
+
   <main id="chatCol">
-    <div id="chatWrap">
+    <div id="chatWrap" class="with-notes">
       <div id="chat"></div>
-      <canvas id="heatbar" title="高能进度条：注视热度。点击跳转"></canvas>
+      <aside id="notesPane" aria-label="关注点摘要">
+        <header><div><h2>关注便签</h2><p id="notesCount"></p></div><div class="notes-actions"><button id="compareRanks">对比选句</button><button id="manageNotes" aria-pressed="false">管理便签</button></div></header>
+        <svg id="noteLeaders" aria-hidden="true"></svg><div id="notesList"></div>
+        <div id="notesStatus" role="status"></div>
+      </aside>
+      <canvas id="heatbar" title="整段对话的关注波形，当前阅读区域随滚动展开。点击跳转"></canvas>
     </div>
     <div id="composer">
       <textarea id="input" rows="2" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
@@ -64,6 +66,15 @@
   </main>
 </div>
 
+<button type="button" id="addSelectionNote" hidden>添加为便签</button>
+<dialog id="noteDialog">
+  <form id="noteEditor">
+    <label for="noteText">编辑便签</label>
+    <textarea id="noteText" rows="6" required autofocus></textarea>
+    <div class="notes-actions"><button type="button" id="cancelNote">取消</button><button class="primary">保存</button></div>
+  </form>
+</dialog>
+<dialog id="rankDialog"><header><h2>同一阅读记录的重点对比</h2><button id="closeRanks">关闭</button></header><p id="rankInfo"></p><div id="rankResults"></div></dialog>
 <div id="gazeDot"></div>
 
 <!-- 设置 -->

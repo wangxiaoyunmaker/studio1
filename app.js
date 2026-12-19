@@ -2,21 +2,27 @@
 'use strict';
 
 // ======================= 固定类别与交互目的 =======================
-// 句子功能角色，依据 Xu, Li & Choi (ACL 2022) 的长回答功能角色：
-// 答案 = Answer (Summary) + Answer；例子 = Example；补充信息 = Auxiliary Information。
-// 组织句 (Organizational) 和其他 (Miscellaneous) 也会被标注，但不支持高亮。
 const CATS = {
-  answer:    { name: '答案',     color: '#facc15', desc: '直接回答问题的内容，包括要点和对它的解释' },
-  example:   { name: '例子',     color: '#f472b6', desc: '对概念或情形给出的具体实例' },
-  auxiliary: { name: '补充信息', color: '#60a5fa', desc: '问题没问到的相关背景或延伸，删掉也不影响回答' },
+  conclusion: { name: '结论', color: '#facc15', desc: '直接回答问题的句子' },
+  reason:     { name: '依据', color: '#60a5fa', desc: '原因、证据、推理' },
+  steps:      { name: '步骤', color: '#4ade80', desc: '可执行的做法、命令、代码' },
+  example:    { name: '例子', color: '#f472b6', desc: '示例、类比' },
+  caution:    { name: '注意', color: '#f87171', desc: '风险、限制、例外' },
+  options:    { name: '选项', color: '#a78bfa', desc: '可替代的方案、对比' },
+  background: { name: '背景', color: '#fb923c', desc: '定义、前提知识' },
 };
 const CAT_KEYS = Object.keys(CATS);
-const OTHER_ROLES = { organizational: '组织句', misc: '其他' };
-const catName = (c) => (CATS[c] ? CATS[c].name : OTHER_ROLES[c] || (c === 'none' ? '其他' : c));
+const INTENTS = {
+  howto:   { name: '怎么做',      cats: ['steps', 'caution', 'conclusion'] },
+  why:     { name: '为什么/解释', cats: ['conclusion', 'reason', 'example'] },
+  compare: { name: '比较/决定',   cats: ['options', 'reason', 'caution'] },
+  learn:   { name: '学概念',      cats: ['background', 'example', 'reason'] },
+  other:   { name: '其他',        cats: ['conclusion', 'reason', 'caution'] },
+};
 
 // 注视判定阈值（比值 = 实际注视时长 / 按长度预期的阅读时长）
 // personal 取 2.0：在 IFLLM 数据里，比值 ≥1.3 的句子占 21%，太多会让紫色下划线失去意义；≥2.0 约占 13%
-const TH = { read: 0.5, skip: 0.15, personal: 2.0, aiImportant: 0.6, viewedMs: 1500, minScore: 0.4 };
+const TH = { read: 0.5, skip: 0.15, personal: 2.0, aiImportant: 0.6, viewedMs: 1500 };
 
 // ======================= 状态与持久化 =======================
 const LS = {
@@ -28,8 +34,8 @@ const DEFAULT_SETTINGS = {
   key: '', rememberKey: false, proxy: true,
   gaze: 'mouse', cjkSpeed: 450, latinSpeed: 230,
   mode: 'fused', personalize: true, nextTurn: true, latestFuse: false, autoSpeed: true,
-  alpha: 50, fold: false, showDot: false,
-  pct: { answer: 60, example: 30, auxiliary: 30 },
+  alpha: 50, showDot: false,
+  pct: { conclusion: 50, reason: 30, steps: 50, example: 20, caution: 50, options: 40, background: 20 },
 };
 const settings = Object.assign({}, DEFAULT_SETTINGS, LS.get('gh.settings', {}));
 settings.pct = Object.assign({}, DEFAULT_SETTINGS.pct, settings.pct || {});
@@ -45,7 +51,6 @@ let conv = LS.get('gh.conv', null) || { messages: [], dwell: {} };
 let profile = LS.get('gh.profile', null) || { cats: {}, turns: 0 };
 profile.speed = profile.speed || { factor: 1, n: 0 };
 profile.looked = profile.looked || { share: null, n: 0 };
-profile.edit = profile.edit || { cats: {}, length: 'auto', note: '' };  // 用户手动设置，优先于自动统计
 let convDirty = false;
 function markDirty() { convDirty = true; }
 setInterval(() => { if (convDirty) { LS.set('gh.conv', conv); convDirty = false; } }, 3000);
@@ -154,9 +159,8 @@ function segment(content) {
       const depth = Math.min(Math.floor(li[1].replace(/\t/g, '  ').length / 2), 3);
       const ids = splitSentences(text).map((t) => addSent(t, 'text'));
       const last = blocks[blocks.length - 1];
-      const num = ordered ? parseInt(li[2], 10) : 0;
-      if (last && last.type === 'list' && last.ordered === ordered) last.items.push({ ids, depth, num });
-      else blocks.push({ type: 'list', ordered, items: [{ ids, depth, num }] });
+      if (last && last.type === 'list' && last.ordered === ordered) last.items.push({ ids, depth });
+      else blocks.push({ type: 'list', ordered, items: [{ ids, depth }] });
       continue;
     }
     para.push(line.replace(/^\s*>\s?/, ''));
@@ -186,7 +190,7 @@ function renderSegmented(msg) {
     else if (b.type === 'table') html += `<div class="unit table sent" data-m="${msg.id}" data-i="${b.ids[0]}">${esc(sents[b.ids[0]].text)}</div>`;
     else if (b.type === 'list') {
       const tag = b.ordered ? 'ol' : 'ul';
-      html += `<${tag}${b.ordered && b.items[0].num > 1 ? ` start="${b.items[0].num}"` : ''}>` + b.items.map((it) => `<li class="unit" style="margin-left:${it.depth * 18}px">${joinSents(msg.id, it.ids, sents)}</li>`).join('') + `</${tag}>`;
+      html += `<${tag}>` + b.items.map((it) => `<li class="unit" style="margin-left:${it.depth * 18}px">${joinSents(msg.id, it.ids, sents)}</li>`).join('') + `</${tag}>`;
     }
   }
   return html;
@@ -244,8 +248,8 @@ function computeDisplay(msg) {
     const k = pct <= 0 ? 0 : Math.max(1, Math.ceil(pct / 100 * idx.length));
     const ai = (i) => msg.scores[i].score;
     const fs = (i) => fused ? (1 - a) * ai(i) + a * clamp(ratioOf(msg, i) / 1.2, 0, 1) : ai(i);
-    [...idx].sort((x, y) => ai(y) - ai(x)).slice(0, k).filter((i) => ai(i) >= TH.minScore).forEach((i) => aiTop.add(i));
-    [...idx].sort((x, y) => fs(y) - fs(x)).slice(0, k).filter((i) => ai(i) >= TH.minScore || fused).forEach((i) => { hl.add(i); res.cat[i] = c; });
+    [...idx].sort((x, y) => ai(y) - ai(x)).slice(0, k).forEach((i) => aiTop.add(i));
+    [...idx].sort((x, y) => fs(y) - fs(x)).slice(0, k).forEach((i) => { hl.add(i); res.cat[i] = c; });
     if (fused) idx.forEach((i) => { if (!res.cat[i]) res.cat[i] = c; });
   }
   for (let i = 0; i < n; i++) {
@@ -253,7 +257,7 @@ function computeDisplay(msg) {
     if (!fused) continue;
     const r = ratioOf(msg, i);
     const sc = msg.scores[i];
-    const important = aiTop.has(i) || (sc && CATS[sc.cat] && sc.score >= TH.aiImportant && (msg.cats || []).includes(sc.cat));
+    const important = aiTop.has(i) || (sc && sc.cat !== 'none' && sc.score >= TH.aiImportant && (msg.cats || []).includes(sc.cat));
     if (important && r < TH.skip) { res.state[i] = 'skipped'; if (!res.cat[i] && sc) res.cat[i] = sc.cat; }
     else if (hl.has(i) && r >= TH.read) res.state[i] = 'read';
     else if (!hl.has(i) && r >= TH.personal) res.state[i] = 'personal';
@@ -270,55 +274,212 @@ function applyHighlights(msg) {
   const bubble = el.querySelector('.bubble');
   const disp = computeDisplay(msg);
   msg._disp = disp;
+  const review = el.querySelector('.chip.review');
+  if (review) review.style.display = disp.fused ? 'inline-flex' : 'none';
+  if (review) review.hidden = !disp.fused;
   bubble.querySelectorAll('.sent').forEach((s) => {
     const i = +s.dataset.i;
     const st = disp.state[i], c = disp.cat[i];
-    s.classList.remove('hl', 'read', 'skipped', 'personal', 'folded');
+    s.classList.remove('hl', 'read', 'skipped', 'personal');
     s.style.backgroundColor = '';
     if (st === 'hl' || st === 'read' || st === 'skipped') {
       s.classList.add('hl');
       if (c && CATS[c]) s.style.backgroundColor = hexA(CATS[c].color, st === 'skipped' ? 0.22 : 0.42);
       if (st !== 'hl') s.classList.add(st);
     } else if (st === 'personal') s.classList.add('personal');
-    if (settings.fold && settings.mode !== 'none' && !msg.unfold && !st) s.classList.add('folded');
     s.title = tooltipFor(msg, i, disp);
-    const sc0 = msg.scores && msg.scores[i];
-    if (sc0) s.dataset.label = `${catName(sc0.cat)} ${sc0.score.toFixed(1)}`; else delete s.dataset.label;
   });
-  // 折叠：整块都被折叠时显示 ⋯，连续的只显示一个
-  bubble.querySelectorAll('.unit').forEach((u) => {
-    const ss = u.querySelectorAll('.sent');
-    const all = ss.length && [...ss].every((x) => x.classList.contains('folded')) || (u.classList.contains('sent') && u.classList.contains('folded'));
-    u.classList.toggle('unit-folded', !!all);
-  });
-  bubble.querySelectorAll('.fold-mark').forEach((x) => x.remove());
-  bubble.querySelectorAll('.unit').forEach((u) => {
-    u.style.display = u.classList.contains('unit-folded') ? 'none' : '';
-    if (u.classList.contains('unit-folded')) {
-      const prev = prevUnit(u);
-      if (!prev || !prev.classList.contains('unit-folded')) {
-        const mk = document.createElement(u.tagName === 'LI' ? 'li' : 'div');
-        mk.className = 'fold-mark'; mk.textContent = '⋯ 已折叠（点击展开本条）';
-        mk.style.listStyle = 'none';
-        mk.onclick = () => { msg.unfold = true; applyHighlights(msg); };
-        u.parentNode.insertBefore(mk, u);
-      }
-    }
-  });
-  const meta = el.querySelector('.fold-toggle');
-  if (meta) meta.style.display = settings.fold && msg.unfold ? '' : 'none';
 }
-function prevUnit(u) {
-  let p = u.previousElementSibling;
-  while (p && p.classList.contains('fold-mark')) p = p.previousElementSibling;
-  if (p && (p.tagName === 'UL' || p.tagName === 'OL')) p = p.lastElementChild;
-  if (!p && u.tagName === 'LI') { const par = u.parentNode.previousElementSibling; p = par && par.classList.contains('unit') ? par : null; }
-  return p;
+
+let activeNote = null;
+let activeWaveMarker = null;
+let waveProjection;
+let noteSignature = '';
+let noteTimer;
+let summaryController;
+const summaryCache = new Map();
+let waveReadings = new WeakMap();
+
+// Freeze one reading record so all three rankings use identical observations.
+function readingFor(msg) {
+  const weight = settings.alpha / 100;
+  const reading = msg ? Array.from(document.querySelectorAll('#m-' + msg.id + ' .bubble .sent'), (el,i) => {
+    const text = el.textContent.trim();
+    const length = Array.from(text.replace(/\s/g,'')).length;
+    const dwell = dwellOf(msg.id, i);
+    return {i, text, dwell, density: length ? dwell / length : 0, ai: msg.scores?.[i]?.score ?? null};
+  }) : [];
+  const maxDensity = reading.reduce((v,p) => Math.max(v,p.density),0);
+
+  for (const p of reading) {
+    p.fused = maxDensity > 0 && p.ai != null ? (1-weight)*p.ai + weight*p.density/maxDensity : 0;
+  }
+  return reading;
+}
+function captureReading(msg) {
+  const reading = readingFor(msg);
+  const k = Math.ceil(reading.length * .2);
+  const fields = [['ai','只看 AI'],['density','只看注视密度'],['fused','两者融合']];
+  $('#rankResults').innerHTML = fields.map(([field,label]) => {
+    const ranked = reading.filter(p => p[field] > 0).sort((a,b) => b[field]-a[field] || a.i-b.i).slice(0,k);
+    return '<section><h3>'+label+'</h3><ol>'+ranked.map(p =>
+      `<li data-i="${p.i}"><small>第 ${p.i+1} 句 · ${p[field].toFixed(2)}${field==='density'?' ms/字':''}</small><br>${esc(p.text)}</li>`
+    ).join('')+'</ol>'+(!ranked.length?'暂无有效分数':'')+'</section>';
+  }).join('');
+  $('#rankInfo').textContent = `本次快照共 ${reading.length} 句，每组最多 ${k} 句（前 20%）。注视密度按非空白字符数计算；融合中注视占 ${settings.alpha}%。同分按原文顺序。`;
+}
+
+// Keep distinct local peaks on the same curve used by the canvas.
+function curvePeaks(curve, points, reading) {
+  const maximum = curve.reduce((a,b) => Math.max(a,b),0);
+  const floor = Math.max(.10, maximum * .38);
+  const candidates = [];
+  for (let left = 0; left < curve.length;) {
+    let right = left;
+    while (right + 1 < curve.length && curve[right + 1] === curve[left]) right++;
+    const value = curve[left];
+    if (value >= floor && value > (curve[left - 1] ?? 0) && value > (curve[right + 1] ?? 0)) {
+      candidates.push({y: Math.floor((left + right) / 2), value});
+    }
+    left = right + 1;
+  }
+  const peaks = [];
+  for (const peak of candidates.sort((a,b) => b.value - a.value)) {
+    const distinct = peaks.every(other => {
+      const between = curve.subarray(Math.min(peak.y,other.y), Math.max(peak.y,other.y)+1);
+      return between.some(v => v <= peak.value - .045);
+    });
+    if (!distinct) continue;
+    const cutoff = Math.max(floor, peak.value * .75);
+    let start = peak.y, end = peak.y;
+    while (start > 0 && curve[start-1] >= cutoff && curve[start-1] <= curve[start]) start--;
+    while (end+1 < curve.length && curve[end+1] >= cutoff && curve[end+1] <= curve[end]) end++;
+    const region = points.filter(p => p.bottom > start && p.top < end+1);
+    if (!region.some(p => reading[p.i]?.dwell > 0)) continue;
+    const distance = p => Math.max(p.top-peak.y, peak.y-p.bottom, 0);
+    const anchor = region.reduce((best,p) =>
+      distance(p) < distance(best) || (distance(p) === distance(best) && p.score > best.score) ? p : best);
+    if (peaks.some(p => p.i === anchor.i)) continue;
+    peaks.push({...peak,i:anchor.i,start:region[0].i,end:region[region.length-1].i});
+    if (peaks.length === 8) break;
+  }
+  return peaks.sort((a,b) => a.y-b.y);
+}
+function collectNotes(msg, points, curve, reading) {
+  const saved = msg?.takeaways || {};
+  const peaks = curvePeaks(curve,points,reading).filter(p => !saved['peak-' + p.i]?.deleted);
+  const notes = peaks.map(p => {
+    const id = 'peak-' + p.i;
+    return {...p,...saved[id],id,y:p.y};
+  });
+  for (const [id,note] of Object.entries(saved)) {
+    if (note.deleted || !note.text || notes.some(p => p.id === id)) continue;
+    const point = points.find(p => p.i === note.i);
+    if (point) notes.push({...note,id,y:(point.top+point.bottom)/2});
+  }
+  return notes.sort((a,b) => a.i-b.i).map(p => ({
+    ...p,msg:msg.id,ref:msg.id+'-'+p.id,excerpt:reading.slice(p.start,p.end+1).map(s=>s.text).join(' ')
+  }));
+}
+function renderConversationNotes(notes) {
+  const signature = JSON.stringify([settings.model,settings.base,Boolean(sessionKey),notes.map(p=>[p.ref,p.start,p.end,p.text,p.excerpt])]);
+  const list = $('#notesList');
+  if (signature !== noteSignature) {
+    clearTimeout(noteTimer);
+    summaryController?.abort();
+    noteSignature = signature;
+    const previousScroll = list.scrollTop;
+    list.replaceChildren();
+    $('#notesStatus').textContent = notes.length ? '' : '当前没有便签。你可以划选原文添加。';
+    $('#notesCount').textContent = notes.length ? notes.length + ' 张便签' : '当前回答';
+    const missing = [];
+    let group;
+    for (const [index,p] of notes.entries()) {
+      const {excerpt} = p;
+      if (notes[index-1]?.msg !== p.msg) {
+        const question = conv.messages[conv.messages.findIndex(m=>m.id===p.msg)-1];
+        group = document.createElement('section');
+        group.className = 'takeaway-group';
+        group.dataset.msg = p.msg;
+        const heading = document.createElement('h3');
+        heading.textContent = question?.role === 'user' ? question.content : '回答';
+        group.append(heading);
+        list.append(group);
+      }
+      const key = JSON.stringify([settings.base,settings.model,excerpt]);
+      const card = document.createElement('article');
+      card.className = 'takeaway';
+      Object.assign(card.dataset,{id:p.id,msg:p.msg,ref:p.ref,i:p.i,start:p.start,end:p.end});
+      card.innerHTML = `<button class="takeaway-jump" type="button">
+        <span class="takeaway-index"></span><span class="takeaway-body"></span><span class="takeaway-source"></span>
+        </button><div class="takeaway-actions">
+        <button type="button" data-action="edit">编辑</button>
+        <button type="button" data-action="delete">删除</button></div>`;
+      card.querySelector('.takeaway-index').textContent = index + 1;
+      const source = card.querySelector('.takeaway-source');
+      const range = p.start === p.end ? `第 ${p.start+1} 句` : `第 ${p.start+1}–${p.end+1} 句`;
+      source.textContent = (p.id.startsWith('manual-') ? '手动添加 · ' : '') + range + ' · 跳转原文 ↗';
+      const body = card.querySelector('.takeaway-body');
+      body.textContent = p.text || summaryCache.get(key) || '正在生成摘要…';
+      group.append(card);
+      if (!p.text && !summaryCache.has(key)) missing.push({body,key,excerpt});
+    }
+    list.scrollTop = previousScroll;
+    if (!sessionKey && !/localhost|127\.0\.0\.1/.test(settings.base)) {
+      for (const {body,excerpt} of missing) body.textContent = excerpt;
+      if (missing.length) $('#notesStatus').textContent = '连接模型后可生成摘要。';
+    } else if (missing.length) noteTimer = setTimeout(async () => {
+      const controller = new AbortController();
+      summaryController = controller;
+      for (let i = 0; i < missing.length; i += 3) {
+        if (controller.signal.aborted) break;
+        await Promise.all(missing.slice(i,i+3).map(async ({body,key,excerpt}) => {
+          try {
+            const out = (await complete('只根据这段原文写一条简短中文便签。优先沿用原词压缩。严格保留原文的主语、否定范围与不确定性。若原文讨论领域里的研究空白，必须保留领域范围，不得改成某一项研究的做法。原文本身已是一句简明陈述时，直接摘录。只输出便签正文。', [
+              {role:'user', content:excerpt}
+            ], {signal:controller.signal,maxTokens:160})).trim();
+            if (!out) throw new Error('空摘要');
+            if (noteSignature === signature) {
+              body.textContent = out;
+              summaryCache.set(key,out);
+            }
+          } catch (err) {
+            if (controller.signal.aborted || noteSignature !== signature) return;
+            body.textContent = excerpt;
+            $('#notesStatus').textContent = '部分摘要生成失败，暂显原句。';
+          }
+        }));
+      }
+    }, 650);
+  }
+  const paneTop = $('#notesPane').getBoundingClientRect().top;
+  const viewport = list.getBoundingClientRect();
+  let leaders = '';
+  const cards = list.querySelectorAll('.takeaway');
+  notes.forEach((p,k) => {
+    const card = cards[k];
+    const active = p.ref === activeNote;
+    card.classList.toggle('active',active);
+    card.querySelector('.takeaway-jump').setAttribute('aria-pressed',String(active));
+    const rect = card.getBoundingClientRect();
+    if (!active || rect.bottom <= viewport.top || rect.top >= viewport.bottom) return;
+    const end = clamp(rect.top + rect.height/2,viewport.top,viewport.bottom) - paneTop;
+    leaders += `<path class="${active ? 'active' : ''}" d="M0 ${p.y} C8 ${p.y}, 11 ${end}, 23 ${end}"/>`;
+  });
+  const svg = $('#noteLeaders');
+  if (svg.innerHTML !== leaders) svg.innerHTML = leaders;
+}
+function clearActiveNote() {
+  activeNote = null;
+  chatEl.querySelectorAll('.takeaway-target').forEach(s => s.classList.remove('takeaway-target'));
+}
+function findNoteCard(ref) {
+  return $('#notesList').querySelector('[data-ref="' + CSS.escape(ref) + '"]');
 }
 function tooltipFor(msg, i, disp) {
   const sc = msg.scores && msg.scores[i];
   const parts = [];
-  if (sc) parts.push(`功能角色：${catName(sc.cat)}  AI 重要度：${sc.score.toFixed(2)}`);
+  if (sc) parts.push(`类别：${sc.cat === 'none' ? '无' : (CATS[sc.cat] ? CATS[sc.cat].name : sc.cat)}  AI 重要度：${sc.score.toFixed(2)}`);
   const d = dwellOf(msg.id, i);
   if (d > 0 || disp.fused) parts.push(`注视 ${Math.round(d)} ms，约为预期的 ${ratioOf(msg, i).toFixed(2)} 倍`);
   const st = disp.state[i];
@@ -351,7 +512,7 @@ function renderMsg(m) {
   wrap.innerHTML = `<div class="msg-meta"></div><div class="ctx-detail"></div><div class="bubble"></div>`;
   fillMeta(m, wrap);
   const bubble = wrap.querySelector('.bubble');
-  if (m.status === 'streaming') { bubble.classList.add('streaming'); bubble.innerHTML = renderSegmented(m); }
+  if (m.status === 'streaming') { bubble.classList.add('streaming'); bubble.textContent = m.content; }
   else bubble.innerHTML = renderSegmented(m) || '';
   if (m.error) {
     const e = document.createElement('div'); e.className = 'err'; e.textContent = m.error; wrap.appendChild(e);
@@ -363,35 +524,40 @@ function fillMeta(m, wrap) {
   if (!wrap) return;
   const meta = wrap.querySelector('.msg-meta');
   const chips = [];
-  const labelled = m.scores ? CAT_KEYS.filter((c) => m.scores.some((x) => x.cat === c)) : [];
-  const counts = {}; (m.scores || []).forEach((x) => { counts[x.cat] = (counts[x.cat] || 0) + 1; });
-  const shown = new Set(m.cats || []);
-  [...new Set([...(m.cats || []), ...labelled])].forEach((c) => chips.push(
-    `<span class="chip cat-chip ${shown.has(c) ? '' : 'off'}" data-cat="${c}" title="点击${shown.has(c) ? '隐藏' : '显示'}这一类的高亮；模型把 ${counts[c] || 0} 句标为此类"><span class="sw" style="background:${CATS[c].color}"></span>${CATS[c].name}${m.scores ? ' ' + (counts[c] || 0) : ''}</span>`));
-  if (m.raw && m.raw.score) chips.push(`<span class="chip ctx" data-act="raw">模型原始标注 ▾</span>`);
+  if (m.intent && INTENTS[m.intent]) chips.push(`<span class="chip">目的：${INTENTS[m.intent].name}</span>`);
+  (m.cats || []).forEach((c) => chips.push(`<span class="chip"><span class="sw" style="background:${CATS[c].color}"></span>${CATS[c].name}</span>`));
   if (m.status === 'streaming') chips.push(`<span class="chip busy">生成中…</span>`);
   if (m.status === 'scoring') chips.push(`<span class="chip busy">正在逐句标注…</span>`);
-  if (m.scoreError) chips.push(`<span class="chip busy" title="${esc(m.scoreError)}">标注失败，未加高亮</span>`);
+  if (m.scoreError) chips.push(`<span class="chip busy" title="${esc(m.scoreError)}">${m.scores ? '重新标注失败，保留原标注' : '标注失败，未加高亮'}</span>`);
   if (m.ctxNote) chips.push(`<span class="chip ctx" data-act="ctx">已附加上一轮注视 ▾</span>`);
   if (m.personaNote) chips.push(`<span class="chip ctx" data-act="ctx">已按阅读画像调整 ▾</span>`);
-  if (m.id !== latestAssistantId() && m.status === 'done' && settings.mode === 'fused' && msgViewed(m)) chips.push(`<span class="chip review">回看：已融合注视</span>`);
-  chips.push(`<a href="#" class="fold-toggle" style="display:none">收起</a>`);
+  chips.push('<span class="chip review" hidden>回看：已融合注视</span>');
+  if (m.classError) chips.push('<span class="chip">已用默认类别</span>');
+  if (m.content && m.status === 'done') chips.push('<button class="rescore">重新标注</button>');
+  if (m.content && m.status === 'done') chips.push('<button class="takeaways-open" aria-controls="notesPane">查看 Takeaways</button>');
   meta.innerHTML = chips.join('');
   const det = wrap.querySelector('.ctx-detail');
-  const ctxText = [m.personaNote ? '【阅读画像】' + m.personaNote : '', m.ctxNote ? '【上一轮注视】' + m.ctxNote : ''].filter(Boolean).join('\n\n');
-  det.textContent = ctxText; det.classList.remove('open');
-  meta.querySelectorAll('[data-act=ctx]').forEach((x) => x.onclick = () => { det.textContent = ctxText; det.classList.toggle('open'); });
-  meta.querySelectorAll('[data-act=raw]').forEach((x) => x.onclick = () => {
-    det.textContent = '【逐句标注的原始输出】\n' + (m.raw.score || '（无）');
-    det.classList.toggle('open');
-  });
-  meta.querySelectorAll('.cat-chip').forEach((x) => x.onclick = () => {
-    const c = x.dataset.cat; m.cats = m.cats || [];
-    m.cats = m.cats.includes(c) ? m.cats.filter((y) => y !== c) : [...m.cats, c];
-    markDirty(); fillMeta(m); applyHighlights(m); updateCatPanel(); drawHeatbar();
-  });
-  const ft = meta.querySelector('.fold-toggle');
-  ft.onclick = (e) => { e.preventDefault(); m.unfold = false; applyHighlights(m); };
+  det.textContent = [m.personaNote ? '【阅读画像】' + m.personaNote : '', m.ctxNote ? '【上一轮注视】' + m.ctxNote : ''].filter(Boolean).join('\n\n');
+  meta.querySelectorAll('[data-act=ctx]').forEach((x) => x.onclick = () => det.classList.toggle('open'));
+  const retry = meta.querySelector('.rescore');
+  if (retry) retry.onclick = async () => {
+    if (busy || m.status !== 'done') return;
+    const question = conv.messages[conv.messages.indexOf(m) - 1];
+    if (question?.role !== 'user') return;
+    m.status = 'scoring';
+    fillMeta(m);
+    try {
+      m.scores = await scoreSentences(m, question.content);
+      delete m.scoreError;
+    } catch (e) { m.scoreError = e.message; }
+    finally { m.status = 'done'; rerenderMsg(m); markDirty(); drawHeatbar(); }
+  };
+  const entry = meta.querySelector('.takeaways-open');
+  if (entry) entry.onclick = () => {
+    const group = $('#notesList').querySelector('[data-msg="' + CSS.escape(m.id) + '"]');
+    if (group) group.scrollIntoView({block:'start'});
+    else $('#notesStatus').textContent = '这条回答暂无便签，可划选原文添加。';
+  };
 }
 function rerenderMsg(m) {
   const old = document.getElementById('m-' + m.id);
@@ -426,6 +592,10 @@ function buildRequest(system, messages, { stream, maxTokens, temperature }) {
   } else {
     if (sessionKey) headers['Authorization'] = 'Bearer ' + sessionKey;
     body = { model: settings.model, messages: [{ role: 'system', content: system }, ...messages], stream: !!stream };
+    // 分类和逐句评分的输出预算只用于最终结果。
+    if (!stream && new URL(url, location.href).origin === 'https://api.deepseek.com') {
+      body.thinking = { type: 'disabled' };
+    }
     if (maxTokens) body.max_tokens = maxTokens;
     if (temperature != null) body.temperature = temperature;
   }
@@ -457,6 +627,10 @@ async function complete(system, messages, opts = {}) {
   return (ch && ch.message && (ch.message.content || '')) || '';
 }
 async function streamChat(system, messages, onDelta, signal) {
+  if (new URL(endpoint(), location.href).origin === 'https://held-quad-practical-participant.trycloudflare.com') {
+    onDelta(await complete(system, messages, { maxTokens: 4096, temperature: 0.7, signal }));
+    return;
+  }
   const req = buildRequest(system, messages, { stream: true, maxTokens: 4096, temperature: 0.7 });
   const resp = await doFetch(req, signal);
   const ct = resp.headers.get('content-type') || '';
@@ -500,32 +674,20 @@ function extractJSON(text, open) {
 }
 
 // ======================= 阅读画像（个性化） =======================
-function autoLabel(c) {
-  const p = profile.cats[c];
-  if (!p || p.n < 10) return null;
-  return p.rate >= 0.8 ? 'close' : p.rate <= 0.3 ? 'skim' : 'normal';
-}
-function effLabel(c) { const e = profile.edit.cats[c]; return e && e !== 'auto' ? e : autoLabel(c); }
-function autoLowCover() { return !!(profile.looked && profile.looked.n >= 3 && profile.looked.share < 0.6); }
 function profileLines() {
-  const close = CAT_KEYS.filter((c) => effLabel(c) === 'close').map((c) => CATS[c].name);
-  const skim = CAT_KEYS.filter((c) => effLabel(c) === 'skim').map((c) => CATS[c].name);
-  const len = profile.edit.length || 'auto';
-  const lowCover = len === 'short' || (len === 'auto' && autoLowCover());
-  const note = (profile.edit.note || '').trim();
-  const parts = [];
-  if (len === 'short') parts.push('希望回答简短');
-  else if (lowCover) parts.push(`通常只看回答的约 ${Math.round(profile.looked.share * 100)}%`);
-  if (close.length) parts.push(`通常细读：${close.join('、')}`);
-  if (skim.length) parts.push(`通常略过：${skim.join('、')}`);
-  if (note) parts.push(`用户自己补充的偏好：${note}`);
-  if (!parts.length) return null;
-  return { close, skim, lowCover, text: parts.join('；') };
+  const rows = CAT_KEYS.map((c) => ({ c, p: profile.cats[c] })).filter((x) => x.p && x.p.n >= 10);
+  const lowCover = profile.looked && profile.looked.n >= 3 && profile.looked.share < 0.6;
+  const coverText = lowCover ? `通常只看回答的约 ${Math.round(profile.looked.share * 100)}%` : '';
+  if (!rows.length && !lowCover) return null;
+  const close = rows.filter((x) => x.p.rate >= 0.8).sort((a, b) => b.p.rate - a.p.rate).map((x) => CATS[x.c].name);
+  const skim = rows.filter((x) => x.p.rate <= 0.3).sort((a, b) => a.p.rate - b.p.rate).map((x) => CATS[x.c].name);
+  if (!close.length && !skim.length && !lowCover) return null;
+  return { close, skim, lowCover, text: [coverText, close.length ? `通常细读：${close.join('、')}` : '', skim.length ? `通常略过：${skim.join('、')}` : ''].filter(Boolean).join('；') };
 }
 function finalizeMsg(m) {
   if (!m || m.role !== 'assistant' || m.finalized || !m.scores || !msgViewed(m)) return;
   const n = getSeg(m).sents.length;
-  for (const c of CAT_KEYS) {  // 画像按模型的逐句标注统计，与当前显示哪些类别无关
+  for (const c of m.cats || []) {
     const rs = [];
     for (let i = 0; i < n; i++) if (m.scores[i] && m.scores[i].cat === c) rs.push(clamp(ratioOf(m, i), 0, 2));
     if (!rs.length) continue;
@@ -559,37 +721,17 @@ function finalizeMsg(m) {
   markDirty();
   renderProfile();
 }
-const LABEL_TEXT = { close: '细读', normal: '一般', skim: '略过' };
 function renderProfile() {
   const el = $('#profilePanel');
-  const rows = CAT_KEYS.map((c) => {
+  const rows = CAT_KEYS.filter((c) => profile.cats[c] && profile.cats[c].n > 0);
+  if (!rows.length && !(profile.looked && profile.looked.n)) { el.innerHTML = '<div class="hint">还没有数据。读过几轮回答后，这里会显示你在各类内容上读得多还是少。</div>'; return; }
+  el.innerHTML = rows.map((c) => {
     const p = profile.cats[c];
-    const auto = autoLabel(c);
-    const autoText = !p || !p.n ? '无数据' : auto ? `自动：${LABEL_TEXT[auto]}` : `自动：数据少（${p.n} 句）`;
-    const e = profile.edit.cats[c] || 'auto';
-    const opt = (v, t) => `<option value="${v}" ${e === v ? 'selected' : ''}>${t}</option>`;
-    return `<div class="prof-row" title="${p && p.n ? `平均阅读比值 ${p.rate.toFixed(2)}，基于 ${p.n} 句` : '还没有这一类的注视数据'}">
-      <span>${CATS[c].name}</span>
-      <div class="prof-bar"><div style="width:${p && p.n ? clamp(p.rate / 1.5, 0, 1) * 100 : 0}%;background:${CATS[c].color}"></div></div>
-      <select class="prof-sel" data-c="${c}">${opt('auto', autoText)}${opt('close', '设为：细读')}${opt('normal', '设为：一般')}${opt('skim', '设为：略过')}</select></div>`;
-  }).join('');
-  const len = profile.edit.length || 'auto';
-  const autoCov = profile.looked && profile.looked.n ? `自动：平均看过 ${Math.round(profile.looked.share * 100)}%${autoLowCover() ? '，要求简短' : ''}` : '自动：无数据';
-  const lo = (v, t) => `<option value="${v}" ${len === v ? 'selected' : ''}>${t}</option>`;
-  const pl = profileLines();
-  el.innerHTML = rows +
-    `<div class="prof-row2"><span>回答长度</span><select id="profLen">${lo('auto', autoCov)}${lo('short', '设为：简短')}${lo('any', '设为：不限')}</select></div>
-     <label class="hint" style="display:block;margin-top:6px">补充偏好（会原样告诉模型）</label>
-     <textarea id="profNote" rows="2" placeholder="例如：我是初学者，请少用术语">${esc(profile.edit.note || '')}</textarea>
-     <div class="hint">已统计 ${profile.turns || 0} 轮` +
-    (profile.speed && profile.speed.n >= 8 ? `；阅读速度约为默认值的 ${(1 / profile.speed.factor).toFixed(2)} 倍` : '') + `</div>
-     <details class="prof-preview"><summary>下一轮会告诉模型的内容</summary><div>${pl ? esc(pl.text) : '（无）'}${settings.personalize ? '' : '<br>（设置里已关闭"用阅读画像个性化"，不会发送）'}</div></details>`;
-  el.querySelectorAll('.prof-sel').forEach((sel) => sel.onchange = () => {
-    if (sel.value === 'auto') delete profile.edit.cats[sel.dataset.c]; else profile.edit.cats[sel.dataset.c] = sel.value;
-    LS.set('gh.profile', profile); renderProfile();
-  });
-  $('#profLen').onchange = () => { profile.edit.length = $('#profLen').value; LS.set('gh.profile', profile); renderProfile(); };
-  $('#profNote').onchange = () => { profile.edit.note = $('#profNote').value; LS.set('gh.profile', profile); renderProfile(); };
+    const label = p.n < 10 ? '数据少' : p.rate >= 0.8 ? '细读' : p.rate <= 0.3 ? '略过' : '一般';
+    return `<div class="prof-row" title="平均阅读比值 ${p.rate.toFixed(2)}，基于 ${p.n} 句"><span>${CATS[c].name}</span><div class="prof-bar"><div style="width:${clamp(p.rate / 1.5, 0, 1) * 100}%;background:${CATS[c].color}"></div></div><span class="n">${label}</span></div>`;
+  }).join('') + `<div class="hint">已统计 ${profile.turns || 0} 轮` +
+    (profile.looked && profile.looked.n ? `；平均看过回答的 ${Math.round(profile.looked.share * 100)}%` : '') +
+    (profile.speed && profile.speed.n >= 8 ? `；阅读速度约为默认值的 ${(1 / profile.speed.factor).toFixed(2)} 倍` : '') + `</div>`;
 }
 
 // 上一轮回答：细读了什么、漏读了什么
@@ -599,7 +741,7 @@ function gazeContextFor(prev) {
   const items = seg.sents.map((s, i) => ({ i, s, r: ratioOf(prev, i), sc: prev.scores[i] })).filter((x) => x.s.type !== 'code');
   const short = (t) => t.replace(/\s+/g, ' ').slice(0, 80) + (t.length > 80 ? '…' : '');
   const close = items.filter((x) => x.r >= 0.8).sort((a, b) => b.r - a.r).slice(0, 3);
-  const skipped = items.filter((x) => x.sc && CATS[x.sc.cat] && x.sc.score >= TH.aiImportant && x.r < TH.skip).sort((a, b) => b.sc.score - a.sc.score).slice(0, 3);
+  const skipped = items.filter((x) => x.sc && x.sc.cat !== 'none' && x.sc.score >= TH.aiImportant && x.r < TH.skip).sort((a, b) => b.sc.score - a.sc.score).slice(0, 3);
   if (!close.length && !skipped.length) return null;
   const parts = [];
   if (close.length) parts.push('细读了：' + close.map((x) => `「${short(x.s.text)}」`).join(''));
@@ -608,37 +750,56 @@ function gazeContextFor(prev) {
 }
 
 // ======================= 一轮对话 =======================
+const CAT_LIST_TEXT = CAT_KEYS.map((c) => `${c}（${CATS[c].name}）：${CATS[c].desc}`).join('\n');
+
+async function classify(question, prevAssistant, persona, signal) {
+  const sys = `你是对话界面的分析模块。根据用户这一轮的提问，判断交互目的，并从固定类别中选出这一轮回答里最值得用荧光笔标出的 2 到 4 个类别。
+交互目的 intent 只能是：howto（怎么做）、why（为什么/解释）、compare（比较/做决定）、learn（学习概念）、other（其他）。
+类别只能从下面选（用英文键）：
+${CAT_LIST_TEXT}
+只输出 JSON，不要解释，例如：{"intent":"howto","categories":["steps","caution","conclusion"]}`;
+  let user = `用户提问：${question}`;
+  if (prevAssistant) user = `上一条回答的开头（供理解追问）：${prevAssistant.content.slice(0, 300)}\n\n` + user;
+  if (persona) user += `\n\n该用户的阅读习惯（同样合适时，优先选用户常细读的类别）：${persona}`;
+  const out = await complete(sys, [{ role: 'user', content: user }], { maxTokens: 120, signal });
+  const j = extractJSON(out, '{');
+  const intent = INTENTS[j.intent] ? j.intent : 'other';
+  let cats = (j.categories || []).filter((c) => CATS[c]);
+  cats = [...new Set(cats)].slice(0, 4);
+  if (cats.length < 2) cats = [...new Set([...cats, ...INTENTS[intent].cats])].slice(0, 3);
+  return { intent, cats };
+}
+
 async function scoreSentences(msg, question, signal) {
   const seg = getSeg(msg);
   const lines = seg.sents.map((s, i) => `[${i}] ${s.type === 'code' ? '（代码）' : ''}${s.text.replace(/\s+/g, ' ').slice(0, s.type === 'code' ? 200 : 300)}`);
-  const sys = `你是标注模块。给定用户问题和一条回答的编号句子。对每个句子做两件事：
-1. 判断它在回答中的功能角色，只能是以下之一：
-answer（答案）：直接回答用户问题的内容，包括核心结论、要点，以及对要点的解释、推理和展开。
-example（例子）：对某个概念、情形给出的具体实例或类比。
-auxiliary（补充信息）：问题没有直接问到的相关背景、定义或延伸；删掉它，回答依然完整。
-organizational（组织句）：说明回答如何组织的句子，例如"有以下几点""下面分析一下"，以及只有名称的标题。
-misc（其他）：客套话、说明来源、指向其他资源、表达态度等。
-2. 给出 0 到 1 的重要度：这句话对于回答用户的问题有多关键。要拉开差距：通常只有约四分之一的句子在 0.7 以上，组织句和客套话在 0.2 以下。
-只输出一个 JSON 数组，每项为 [编号, "角色", 重要度]，覆盖全部句子，不要解释。例如：[[0,"misc",0.1],[1,"answer",0.9]]`;
-  const user = `用户问题：${question}\n\n句子：\n${lines.join('\n')}`;
-  let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const out = await complete(sys, [{ role: 'user', content: user }], { maxTokens: Math.min(8000, 40 + seg.sents.length * 16), signal });
-      msg.raw = msg.raw || {}; msg.raw.score = out;
-      const arr = extractJSON(out, '[');
-      const scores = seg.sents.map(() => ({ cat: 'misc', score: 0 }));
-      for (const it of arr) {
-        let i, c, s;
-        if (Array.isArray(it)) [i, c, s] = it; else if (it && typeof it === 'object') { i = it.i ?? it.id ?? it.index; c = it.cat ?? it.category; s = it.score ?? it.importance; }
-        i = +i; s = +s;
-        if (!(i >= 0 && i < scores.length)) continue;
-        scores[i] = { cat: CATS[c] || OTHER_ROLES[c] ? c : 'misc', score: isFinite(s) ? clamp(s, 0, 1) : 0 };
+  const catText = msg.cats.map((c) => `${c}（${CATS[c].name}：${CATS[c].desc}）`).join('\n');
+  const sys = `你是标注模块。给定用户问题、本轮选定的类别和一条回答的编号句子。对每个句子：
+1. 归入一个选定类别；如果不属于任何选定类别，写 none。
+2. 给出 0 到 1 的重要度：这句话对于回答用户的问题有多关键（1 = 最关键，0 = 可有可无）。
+只输出一个 JSON 数组，每项为 [编号, "类别", 重要度]，覆盖全部句子，不要解释。例如：[[0,"conclusion",0.9],[1,"none",0.2]]`;
+  const scores = new Array(lines.length);
+  for (let start = 0; start < lines.length; start += 12) {
+    let pending = lines.slice(start, start + 12).map((_, offset) => start + offset);
+    for (let attempt = 0; pending.length && attempt < 3; attempt++) {
+      const user = `用户问题：${question}\n选定类别：\n${catText}\n句子：\n${pending.map(i => lines[i]).join('\n')}`;
+      try {
+        const out = await complete(sys, [{ role: 'user', content: user }], { maxTokens: 256 + pending.length * 48, signal });
+        for (const row of extractJSON(out, '[')) {
+          const [id, cat, score] = Array.isArray(row) ? row : [row?.i ?? row?.id ?? row?.index, row?.cat ?? row?.category, row?.score ?? row?.importance];
+          if (!pending.includes(Number(id)) || id == null || id === '') continue;
+          if (cat !== 'none' && !msg.cats.includes(cat)) continue;
+          if (score == null || score === '' || !Number.isFinite(Number(score))) continue;
+          scores[Number(id)] = { cat, score: clamp(Number(score), 0, 1) };
+        }
+      } catch (e) {
+        if (e.name === 'AbortError' || attempt === 2) throw e;
       }
-      return scores;
-    } catch (e) { if (e.name === 'AbortError') throw e; lastErr = e; }
+      pending = pending.filter(i => !scores[i]);
+    }
+    if (pending.length) throw new Error(`模型漏标了第 ${pending.map(i => i + 1).join('、')} 句`);
   }
-  throw lastErr;
+  return scores;
 }
 
 async function send() {
@@ -654,7 +815,7 @@ async function send() {
   conv.messages.push(userMsg);
   const persona = settings.personalize ? profileLines() : null;
   const ctx = settings.nextTurn ? gazeContextFor(prev) : null;
-  const am = { id: uid(), role: 'assistant', content: '', status: 'streaming', cats: CAT_KEYS.slice(), personaNote: persona ? persona.text : null, ctxNote: ctx };
+  const am = { id: uid(), role: 'assistant', content: '', status: 'streaming', cats: [], personaNote: persona ? persona.text : null, ctxNote: ctx };
   conv.messages.push(am);
   markDirty();
   renderAll();
@@ -662,12 +823,18 @@ async function send() {
   abortCtl = new AbortController();
   const signal = abortCtl.signal;
 
-  am.cats = CAT_KEYS.slice();  // 三类默认都显示；可在侧边栏或回答上方按条开关
+  // 1) 判断目的、选类别（与生成并行）
+  const classP = classify(q, prev, persona ? persona.text : null, signal).catch((e) => {
+    if (e.name === 'AbortError') throw e;
+    console.warn('分类失败，使用默认类别', e);
+    return { intent: 'other', cats: INTENTS.other.cats.slice(), fallback: String(e.message || e) };
+  });
+  classP.then((r) => { am.intent = r.intent; am.cats = r.cats; fillMeta(am); }).catch(() => {});
 
   // 2) 生成回答
   let sys = '你是一个乐于助人的助手。用用户使用的语言回答，用清晰的段落、列表或步骤组织内容。';
   if (persona) {
-    sys += `\n\n这位用户的阅读习惯和偏好（来自眼动统计和用户自己的设置）：${persona.text}。写回答时：`;
+    sys += `\n\n这位用户的阅读习惯（来自眼动统计）：${persona.text}。写回答时：`;
     if (persona.lowCover) sys += '用户通常读不完长回答，请把回答控制得更短，最重要的内容放在最前面；';
     sys += '用户常略过的类别尽量一句带过，除非问题直接需要；用户细读的类别可以写充分。不要在回答中提到阅读习惯、眼动或注视。';
   }
@@ -686,23 +853,25 @@ async function send() {
         pending = true;
         requestAnimationFrame(() => {
           pending = false;
-          const b = bubble(); if (!b) return;
+          const b = bubble(); if (!b || am.status !== 'streaming') return;
           const atBottom = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 80;
-          b.innerHTML = renderSegmented(am);
+          b.textContent = am.content;
           if (atBottom) scrollToBottom();
         });
       }
     }, signal);
+    const r = await classP;
+    am.intent = r.intent; am.cats = r.cats;
+    if (r.fallback) am.classError = '类别判断失败，已用默认类别：' + r.fallback;
     am.status = 'scoring';
     rerenderMsg(am);
     markDirty();
     // 3) 逐句标注类别和重要度
-    // 逐句标注总是进行，与高亮模式和类别显示设置无关（"无高亮"只是不显示）
-    if (getSeg(am).sents.length) {
+    if (settings.mode !== 'none' && getSeg(am).sents.length) {
       try { am.scores = await scoreSentences(am, q, signal); }
       catch (e) { if (e.name === 'AbortError') throw e; am.scoreError = String(e.message || e); }
     } else {
-      am.scores = [];
+      am.scores = getSeg(am).sents.map(() => ({ cat: 'none', score: 0 }));
     }
     am.status = 'done';
   } catch (e) {
@@ -856,6 +1025,69 @@ function closeCalib() {
 
 // ======================= 高能进度条 =======================
 const heat = $('#heatbar');
+function createWaveProjection(total, height, viewportHeight, scrollTop) {
+  const center = clamp(scrollTop + viewportHeight/2,0,total);
+  const radius = Math.min(total,Math.max(viewportHeight,total*.12));
+  const strength = clamp((total/Math.max(1,viewportHeight)-1)/3,0,1);
+  const proximity = offset => (1 + ((offset-center)/radius)**2)**-2;
+  // The smooth focus weight has no corners at the center or at the edge of the lens.
+  function integral(offset) {
+    const relative = (offset-center)/radius;
+    return radius/2 * (Math.atan(relative) + relative/(1+relative**2));
+  }
+  const start = integral(0);
+  const weight = offset => offset + 7*strength*(integral(offset)-start);
+  const extent = weight(total);
+  return {
+    project: offset => height*weight(clamp(offset,0,total))/extent,
+    locate(y) {
+      const target = clamp(y/height,0,1)*extent;
+      let low = 0, high = total;
+      for (let i = 0; i < 24; i++) {
+        const middle = (low+high)/2;
+        if (weight(middle) < target) low = middle; else high = middle;
+      }
+      return (low+high)/2;
+    },
+    widthAt: offset => 1 - .72*strength*(1-proximity(offset))
+  };
+}
+function smoothWave(rows) {
+  let result = rows;
+  for (let pass = 0; pass < 2; pass++) {
+    const source = result;
+    result = new Float32Array(source.length);
+    for (let y = 0; y < source.length; y++) {
+      const from = Math.max(0,y-3), to = Math.min(source.length-1,y+3);
+      let sum = 0;
+      for (let k = from; k <= to; k++) sum += source[k];
+      result[y] = sum/(to-from+1);
+    }
+  }
+  return result;
+}
+const waveKernel = Array.from({length:25},(_,i) => Math.exp(-((i-12)**2)/(2*4**2)));
+function softenWave(rows) {
+  return rows.map((_,y) => {
+    let sum = 0, weight = 0;
+    for (let i = 0; i < waveKernel.length; i++) {
+      const value = rows[y+i-12];
+      if (value === undefined) continue;
+      sum += value*waveKernel[i];
+      weight += waveKernel[i];
+    }
+    return sum/weight;
+  });
+}
+function traceWaveEdge(ctx, xAt, start, end) {
+  const step = Math.sign(end-start)*3;
+  let previous = start;
+  for (let y = start+step; step && (end-y)*step > 0; y += step) {
+    ctx.quadraticCurveTo(xAt(previous),previous,(xAt(previous)+xAt(y))/2,(previous+y)/2);
+    previous = y;
+  }
+  ctx.quadraticCurveTo(xAt(previous),previous,xAt(end),end);
+}
 function drawHeatbar() {
   const dpr = window.devicePixelRatio || 1;
   const W = heat.clientWidth, H = heat.clientHeight;
@@ -864,52 +1096,118 @@ function drawHeatbar() {
   const g = heat.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  const total = Math.max(chatEl.scrollHeight, 1);
-  const sc = H / total;
   const crect = chatEl.getBoundingClientRect();
-  const rows = new Float32Array(H);
-  const marks = [];
-  chatEl.querySelectorAll('.sent').forEach((s) => {
-    const r = s.getBoundingClientRect();
-    if (!r.height) return;
-    const top = (r.top - crect.top + chatEl.scrollTop) * sc;
-    const h = Math.max(1, r.height * sc);
-    const msg = conv.messages.find((x) => x.id === s.dataset.m);
-    if (!msg) return;
-    const i = +s.dataset.i;
-    const v = clamp(ratioOf(msg, i), 0, 1.5);
-    for (let y = Math.floor(top); y < Math.min(H, top + h); y++) if (y >= 0) rows[y] = Math.max(rows[y], v);
-    if (s.classList.contains('hl')) {
-      const d = msg._disp, c = d && d.cat[i];
-      marks.push({ y: top, h, color: c && CATS[c] ? CATS[c].color : '#999', skipped: s.classList.contains('skipped') });
-    }
-  });
-  // 平滑
+  const total = Math.max(chatEl.scrollHeight,1);
+  waveProjection = createWaveProjection(total,H,chatEl.clientHeight,chatEl.scrollTop);
+  activeWaveMarker = null;
   const sm = new Float32Array(H);
-  const R = 3;
-  for (let pass = 0; pass < 2; pass++) {
-    const src = pass ? sm.slice() : rows;
-    for (let y = 0; y < H; y++) { let a = 0, n = 0; for (let k = -R; k <= R; k++) { const yy = y + k; if (yy >= 0 && yy < H) { a += src[yy]; n++; } } sm[y] = a / n; }
+  const notes = [];
+  for (const msg of conv.messages) {
+    if (msg.role !== 'assistant' || msg.status !== 'done' || !msg.content) continue;
+    const container = document.getElementById('m-' + msg.id);
+    if (!container) continue;
+    const bounds = container.getBoundingClientRect();
+    if (!bounds.height) continue;
+    const origin = bounds.top-crect.top+chatEl.scrollTop;
+    const localScale = H/bounds.height;
+    let snapshot = waveReadings.get(msg);
+    if (!snapshot || snapshot.scores !== msg.scores || snapshot.alpha !== settings.alpha) {
+      snapshot = {scores:msg.scores,alpha:settings.alpha,reading:readingFor(msg)};
+      waveReadings.set(msg,snapshot);
+    }
+    const reading = snapshot.reading;
+    const rows = new Float32Array(H);
+    const points = [];
+    for (const sentence of container.querySelectorAll('.sent')) {
+      const i = Number(sentence.dataset.i);
+      const score = reading[i]?.fused || 0;
+      const r = sentence.getBoundingClientRect();
+      const top = (r.top-bounds.top)*localScale;
+      const bottom = (r.bottom-bounds.top)*localScale;
+      points.push({i,score,top,bottom});
+      for (const line of sentence.getClientRects()) {
+        const start = Math.max(0,Math.floor((line.top-bounds.top)*localScale));
+        const end = Math.min(H,Math.ceil((line.bottom-bounds.top)*localScale));
+        for (let y = start; y < end; y++) rows[y] = Math.max(rows[y],score);
+      }
+
+    }
+    const curve = smoothWave(rows);
+    const project = y => waveProjection.project(origin+y/localScale);
+    for (let y = 0; y < H; y++) {
+      const start = Math.max(0,Math.floor(project(y)));
+      const end = Math.min(H,Math.ceil(project(y+1)));
+      for (let row = start; row < end; row++) sm[row] = Math.max(sm[row],curve[y]);
+    }
+    for (const note of collectNotes(msg,points,curve,reading)) {
+      const range = points.filter(p => p.i >= note.start && p.i <= note.end);
+      notes.push({...note,y:Math.floor(project(note.y)),top:project(range[0]?.top ?? note.y),
+        bottom:project(range.at(-1)?.bottom ?? note.y)});
+    }
   }
-  const left = 16, w = W - left - 2;
-  const grad = g.createLinearGradient(left, 0, W, 0);
-  grad.addColorStop(0, 'rgba(251,114,153,0.95)'); grad.addColorStop(1, 'rgba(251,114,153,0.35)');
+  const right = W-4;
+  const widths = Array.from({length:H+1},(_,y) => (W-9)*waveProjection.widthAt(waveProjection.locate(y)));
+  const laneWidth = y => widths[clamp(Math.round(y),0,H)];
+  const displayWave = softenWave(sm);
+  const waveX = y => right-clamp(displayWave[clamp(Math.round(y),0,H-1)]/1.2,0,1)*laneWidth(y);
+  g.fillStyle = '#f1e9ea';
+  g.beginPath();
+  g.moveTo(right,0);
+  g.lineTo(right,H);
+  g.lineTo(right-laneWidth(H),H);
+  traceWaveEdge(g,y=>right-laneWidth(y),H,0);
+  g.closePath();
+  g.fill();
+  const grad = g.createLinearGradient(0,0,W,0);
+  grad.addColorStop(0, 'rgba(220,73,125,0.90)');
+  grad.addColorStop(1, 'rgba(251,114,153,0.42)');
   g.fillStyle = grad;
-  g.beginPath(); g.moveTo(W - 2, 0);
-  for (let y = 0; y < H; y++) g.lineTo(W - 2 - clamp(sm[y] / 1.2, 0, 1) * w, y);
-  g.lineTo(W - 2, H); g.closePath(); g.fill();
-  // 左侧：AI 高亮的类别色刻度，漏读红色三角
-  for (const m of marks) {
-    g.fillStyle = m.color; g.fillRect(2, m.y, 5, Math.max(2, m.h));
-    if (m.skipped) { g.fillStyle = '#d0362b'; g.beginPath(); g.moveTo(8, m.y - 3); g.lineTo(15, m.y + 1); g.lineTo(8, m.y + 5); g.closePath(); g.fill(); }
+  g.beginPath(); g.moveTo(right,0);
+  g.lineTo(waveX(0),0);
+  traceWaveEdge(g,waveX,0,H);
+  g.lineTo(right,H); g.closePath(); g.fill();
+  renderConversationNotes(notes);
+  for (const note of notes) {
+    const y = clamp(note.y,0,H-1);
+    if (note.ref !== activeNote) continue;
+    activeWaveMarker = {ref:note.ref,y};
+    const x = waveX(y);
+    g.fillStyle = '#6c395324';
+    g.fillRect(0,note.top,W,Math.max(2,note.bottom-note.top));
+    g.strokeStyle = '#632143';
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x,y); g.lineTo(W,y); g.stroke();
+    g.fillStyle = '#632143';
+    g.beginPath(); g.arc(x,y,3,0,Math.PI*2); g.fill();
   }
   // 当前视窗
-  g.strokeStyle = 'rgba(47,91,211,0.8)'; g.lineWidth = 1.5;
-  g.strokeRect(1, chatEl.scrollTop * sc + 0.5, W - 2, Math.max(4, chatEl.clientHeight * sc - 1));
+  const visibleTop = waveProjection.project(chatEl.scrollTop);
+  const visibleBottom = waveProjection.project(chatEl.scrollTop + chatEl.clientHeight);
+  if (visibleBottom > visibleTop && W > 2) {
+    const inset = Math.min(0.75, (visibleBottom - visibleTop) / 2);
+    g.strokeStyle = 'rgba(47,91,211,0.8)';
+    g.lineWidth = 2 * inset;
+    g.lineJoin = 'round';
+    const top = visibleTop+inset, bottom = visibleBottom-inset;
+    g.beginPath();
+    g.moveTo(right-laneWidth(top),top);
+    g.lineTo(right,top);
+    g.lineTo(right,bottom);
+    g.lineTo(right-laneWidth(bottom),bottom);
+    traceWaveEdge(g,y=>right-laneWidth(y),bottom,top);
+    g.closePath();
+    g.stroke();
+  }
 }
 heat.addEventListener('click', (e) => {
   const r = heat.getBoundingClientRect();
-  const y = (e.clientY - r.top) / r.height * chatEl.scrollHeight;
+  const clickY = e.clientY-r.top;
+  if (activeWaveMarker && Math.abs(activeWaveMarker.y-clickY) <= 9) {
+    const card = findNoteCard(activeWaveMarker.ref);
+    if (card) { focusTakeaway(card); return; }
+  }
+  if (!waveProjection) return;
+  const y = waveProjection.locate(clickY);
   chatEl.scrollTo({ top: y - chatEl.clientHeight / 2, behavior: 'smooth' });
   // 闪一下最近的句子
   setTimeout(() => {
@@ -917,7 +1215,15 @@ heat.addEventListener('click', (e) => {
     if (target) { target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash'); }
   }, 450);
 });
-chatEl.addEventListener('scroll', () => { drawHeatbar(); updateCatPanel(); });
+let scrollWaveFrame;
+chatEl.addEventListener('scroll', () => {
+  if (scrollWaveFrame) return;
+  scrollWaveFrame = requestAnimationFrame(() => {
+    scrollWaveFrame = null;
+    drawHeatbar();
+    updateCatPanel();
+  });
+});
 window.addEventListener('resize', drawHeatbar);
 
 // ======================= 侧边栏 =======================
@@ -937,17 +1243,11 @@ function focusMsg() {
 function buildCatPanel() {
   $('#catPanel').innerHTML = CAT_KEYS.map((c) => `
     <div class="cat-row" id="cr-${c}" title="${CATS[c].desc}">
-      <div class="cat-head"><label class="cat-on" title="在当前这条回答里显示或隐藏这一类"><input type="checkbox" class="cat-toggle" data-c="${c}"><span class="sw" style="background:${CATS[c].color}"></span><b>${CATS[c].name}</b></label><span class="val" id="cv-${c}"></span></div>
-      <div class="hint cat-desc">${CATS[c].desc}<span class="cat-count" id="cn-${c}"></span></div>
+      <div class="cat-head"><span class="sw" style="background:${CATS[c].color}"></span><b>${CATS[c].name}</b><span class="val" id="cv-${c}"></span></div>
+      <div class="hint cat-desc">${CATS[c].desc}</div>
       <input type="range" min="0" max="100" step="5" value="${settings.pct[c]}" data-c="${c}">
     </div>`).join('');
-  $('#catPanel').querySelectorAll('.cat-toggle').forEach((cb) => cb.addEventListener('change', () => {
-    const m = focusMsg(); if (!m) return;
-    const c = cb.dataset.c; m.cats = m.cats || [];
-    m.cats = cb.checked ? [...new Set([...m.cats, c])] : m.cats.filter((y) => y !== c);
-    markDirty(); fillMeta(m); applyHighlights(m); updateCatPanel(); drawHeatbar();
-  }));
-  $('#catPanel').querySelectorAll('input[type=range]').forEach((inp) => inp.addEventListener('input', () => {
+  $('#catPanel').querySelectorAll('input').forEach((inp) => inp.addEventListener('input', () => {
     settings.pct[inp.dataset.c] = +inp.value; saveSettings(); updateCatPanel(); refreshAll();
   }));
   updateCatPanel();
@@ -958,11 +1258,7 @@ function updateCatPanel() {
   CAT_KEYS.forEach((c) => {
     const row = $('#cr-' + c); if (!row) return;
     row.classList.toggle('active', act.has(c));
-    row.classList.toggle('inactive', !!fm && !act.has(c));
-    const cb = row.querySelector('.cat-toggle');
-    cb.checked = act.has(c); cb.disabled = !fm;
-    const n = fm && fm.scores ? fm.scores.filter((x) => x.cat === c).length : null;
-    $('#cn-' + c).textContent = n == null ? '' : ` · 本条 ${n} 句`;
+    row.classList.toggle('inactive', !!fm && act.size > 0 && !act.has(c));
     $('#cv-' + c).textContent = settings.pct[c] ? `前 ${settings.pct[c]}%` : '关';
   });
 }
@@ -1002,7 +1298,6 @@ $('#btnSettingsClose').onclick = () => {
   $('#settingsModal').classList.remove('open');
   if (gazeChanged && gaze.running) startGaze(); else updateGazeUI();
   conv.messages.forEach((m) => m.role === 'assistant' && fillMeta(m));
-  renderProfile();
   refreshAll();
 };
 $('#btnTest').onclick = async () => {
@@ -1026,10 +1321,10 @@ function exportData() {
       const seg = getSeg(m);
       const disp = computeDisplay(m);
       return {
-        role: 'assistant', shownCategories: m.cats, personaNote: m.personaNote, gazeContext: m.ctxNote, content: m.content, modelRawOutput: m.raw || null,
+        role: 'assistant', intent: m.intent, categories: m.cats, personaNote: m.personaNote, gazeContext: m.ctxNote, content: m.content,
         sentences: seg.sents.map((s, i) => ({
           i, type: s.type, text: s.text,
-          role: m.scores && m.scores[i] ? m.scores[i].cat : null, aiScore: m.scores && m.scores[i] ? m.scores[i].score : null,
+          cat: m.scores && m.scores[i] ? m.scores[i].cat : null, aiScore: m.scores && m.scores[i] ? m.scores[i].score : null,
           dwellMs: Math.round(dwellOf(m.id, i)), expectedMs: Math.round(expectedMs(s.text)), ratio: +ratioOf(m, i).toFixed(3), displayState: disp.state[i],
         })),
       };
@@ -1046,7 +1341,12 @@ function exportData() {
 $('#btnSend').onclick = () => { if (busy) { if (abortCtl) abortCtl.abort(); } else send(); };
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 $('#btnSettings').onclick = openSettings;
-$('#btnGazeToggle').onclick = () => (gaze.running ? stopGaze() : startGaze());
+$('#btnGazeToggle').onclick = () => {
+  if (!gaze.running) return startGaze();
+  stopGaze();
+  waveReadings = new WeakMap();
+  drawHeatbar();
+};
 $('#btnCalibrate').onclick = openCalib;
 $('#btnCalibDone').onclick = closeCalib;
 $('#btnDot').onclick = () => { settings.showDot = !settings.showDot; saveSettings(); updateGazeUI(); };
@@ -1054,23 +1354,127 @@ $('#btnExport').onclick = exportData;
 $('#btnNew').onclick = () => {
   if (!confirm('开始新对话？当前对话会清空（阅读画像保留）。建议先导出数据。')) return;
   finalizeMsg(conv.messages.filter((m) => m.role === 'assistant').slice(-1)[0]);
-  conv = { messages: [], dwell: {} }; markDirty(); renderAll();
+  $('#addSelectionNote').hidden = true;
+  conv = { messages: [], dwell: {} }; markDirty(); clearActiveNote(); renderAll();
 };
-$('#btnResetProfile').onclick = () => { if (confirm('清空自动统计的阅读画像？（你的手动设置会保留）')) { profile = { cats: {}, turns: 0, speed: { factor: 1, n: 0 }, looked: { share: null, n: 0 }, edit: profile.edit }; LS.set('gh.profile', profile); renderProfile(); } };
-$('#btnClearEdit').onclick = () => { if (confirm('清除你对画像的所有手动设置？')) { profile.edit = { cats: {}, length: 'auto', note: '' }; LS.set('gh.profile', profile); renderProfile(); } };
-$('#labelToggle').checked = !!settings.showLabels;
-document.body.classList.toggle('show-labels', !!settings.showLabels);
-$('#labelToggle').onchange = () => { settings.showLabels = $('#labelToggle').checked; document.body.classList.toggle('show-labels', settings.showLabels); saveSettings(); };
-$('#foldToggle').checked = settings.fold;
-$('#foldToggle').onchange = () => { settings.fold = $('#foldToggle').checked; conv.messages.forEach((m) => { m.unfold = false; }); saveSettings(); refreshAll(); };
+$('#btnResetProfile').onclick = () => { if (confirm('清空阅读画像？')) { profile = { cats: {}, turns: 0, speed: { factor: 1, n: 0 }, looked: { share: null, n: 0 } }; LS.set('gh.profile', profile); renderProfile(); } };
+function setNoteManagement(active) {
+  $('#notesPane').classList.toggle('managing', active);
+  const button = $('#manageNotes');
+  button.setAttribute('aria-pressed', String(active));
+  button.textContent = active ? '完成管理' : '管理便签';
+}
+$('#manageNotes').onclick = () => setNoteManagement(!$('#notesPane').classList.contains('managing'));
+$('#compareRanks').onclick = () => {
+  captureReading(focusMsg());
+  $('#rankDialog').showModal();
+};
+$('#closeRanks').onclick = () => $('#rankDialog').close();
+$('#notesList').addEventListener('scroll', drawHeatbar);
+let selectedExcerpt;
+let editingNote;
+const addSelectionNote = $('#addSelectionNote');
+chatEl.addEventListener('pointerup', e => {
+  addSelectionNote.hidden = true;
+  const selection = window.getSelection();
+  const text = selection?.toString().trim();
+  if (!text || !selection.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  const bubble = range.startContainer.parentElement?.closest('.assistant .bubble');
+  if (!bubble || !bubble.contains(range.endContainer)) return;
+  const msg = conv.messages.find(m => 'm-' + m.id === bubble.parentElement.id && m.status === 'done');
+  const sentences = [...bubble.querySelectorAll('.sent')].filter(s => range.intersectsNode(s));
+  if (!msg || !sentences.length) return;
+  const start = Number(sentences[0].dataset.i);
+  const end = Number(sentences.at(-1).dataset.i);
+  selectedExcerpt = {msg,note:{i:start,start,end,text}};
+  addSelectionNote.hidden = false;
+  addSelectionNote.style.left = clamp(e.clientX, 8, Math.max(8,innerWidth-addSelectionNote.offsetWidth-8)) + 'px';
+  addSelectionNote.style.top = clamp(e.clientY+10, 8, Math.max(8,innerHeight-addSelectionNote.offsetHeight-8)) + 'px';
+});
+document.addEventListener('pointerdown', e => {
+  if (e.target !== addSelectionNote) addSelectionNote.hidden = true;
+});
+chatEl.addEventListener('scroll', () => { addSelectionNote.hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') addSelectionNote.hidden = true; });
+addSelectionNote.onpointerdown = e => e.preventDefault();
+addSelectionNote.onclick = () => {
+  if (addSelectionNote.hidden || !selectedExcerpt) return;
+  const {msg,note} = selectedExcerpt;
+  if (!conv.messages.includes(msg)) return;
+  const id = 'manual-' + uid();
+  (msg.takeaways ||= {})[id] = note;
+  markDirty();
+  window.getSelection()?.removeAllRanges();
+  addSelectionNote.hidden = true;
+  drawHeatbar();
+  findNoteCard(msg.id+'-'+id)?.scrollIntoView({block:'nearest'});
+};
+$('#noteEditor').onsubmit = e => {
+  e.preventDefault();
+  const text = $('#noteText').value.trim();
+  if (!text || !editingNote) return;
+  const {msg,id,note} = editingNote;
+  if (!conv.messages.includes(msg)) return;
+  (msg.takeaways ||= {})[id] = {...note,text};
+  markDirty();
+  $('#noteDialog').close();
+  drawHeatbar();
+  findNoteCard(msg.id+'-'+id)?.querySelector('[data-action="edit"]')?.focus();
+};
+$('#cancelNote').onclick = () => $('#noteDialog').close();
+$('#noteDialog').onclose = () => { editingNote = null; };
+
+$('#notesList').onclick = e => {
+  const card = e.target.closest('.takeaway');
+  if (!card) return;
+  const msg = conv.messages.find(m => m.id === card.dataset.msg);
+  if (!msg) return;
+  const {id,i,start,end} = card.dataset;
+  const note = {i:Number(i),start:Number(start),end:Number(end)};
+  if (e.target.dataset.action === 'edit') {
+    editingNote = {msg,id,note};
+    $('#noteText').value = card.querySelector('.takeaway-body').textContent;
+    $('#noteDialog').showModal();
+    return;
+  }
+  if (e.target.dataset.action === 'delete') {
+    if (!confirm('删除这张便签？')) return;
+    if (card.dataset.ref === activeNote) clearActiveNote();
+    if (id.startsWith('manual-')) delete msg.takeaways[id];
+    else (msg.takeaways ||= {})[id] = {deleted:true};
+    markDirty();
+    drawHeatbar();
+    $('#manageNotes').focus({preventScroll:true});
+    return;
+  }
+  if (!e.target.closest('.takeaway-jump') && e.target !== card) return;
+  focusTakeaway(card);
+};
+function focusTakeaway(card) {
+  const {ref,msg,i,start,end} = card.dataset;
+  const sentence = document.getElementById('m-' + msg)?.querySelector('.sent[data-i="' + i + '"]');
+  if (!sentence) return;
+  clearActiveNote();
+  activeNote = ref;
+  const region = Array.from(sentence.closest('.bubble').querySelectorAll('.sent')).slice(Number(start),Number(end)+1);
+  region.forEach(s=>s.classList.add('takeaway-target'));
+  const list = $('#notesList');
+  const viewport = list.getBoundingClientRect();
+  const rect = card.getBoundingClientRect();
+  if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
+    list.scrollTop += rect.top - viewport.top - (list.clientHeight-rect.height)/2;
+  }
+  sentence.tabIndex = -1;
+  sentence.focus({preventScroll:true});
+  sentence.scrollIntoView({block:'center'});
+  drawHeatbar();
+}
 $('#alphaSlider').value = settings.alpha;
 const alphaText = () => { $('#alphaText').textContent = `融合权重：注视占 ${settings.alpha}%`; };
 alphaText();
 $('#alphaSlider').oninput = () => { settings.alpha = +$('#alphaSlider').value; alphaText(); saveSettings(); refreshAll(); };
 
-// 旧版本的类别不再支持：只保留三类，旧回答需要重新提问才会按新角色标注
-conv.messages.forEach((m) => { if (m.role === 'assistant') m.cats = (m.cats || []).filter((c) => CATS[c]); });
-Object.keys(profile.cats || {}).forEach((c) => { if (!CATS[c]) delete profile.cats[c]; });
 // 中断的生成恢复为完成状态
 conv.messages.forEach((m) => { if (m.status === 'streaming' || m.status === 'scoring') { m.status = 'done'; m.error = m.error || '上次生成被中断。'; } });
 buildCatPanel();
