@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>注视荧光笔 · Gaze Highlighter</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%222%22 y=%226%22 width=%2212%22 height=%225%22 rx=%221%22 fill=%22%23facc15%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">注视荧光笔 <span class="sub">Gaze Highlighter</span></div>
+  <div class="gaze-status" id="gazeStatus"><span class="dot"></span><span id="gazeStatusText">注视：未开启</span></div>
+  <div class="top-actions">
+    <button id="btnGazeToggle" title="开始或停止记录注视">开始记录注视</button>
+    <button id="btnCalibrate" title="摄像头眼动校准">校准</button>
+    <button id="btnDot" title="显示注视点">注视点</button>
+    <button id="btnExport" title="导出逐句数据（JSON）">导出数据</button>
+    <button id="btnNew" title="开始新对话（保留阅读画像）">新对话</button>
+    <button id="btnSettings" class="primary">设置</button>
+  </div>
+</header>
+
+<div id="layout">
+  <aside id="sidebar">
+    <section>
+      <h3>高亮类别 <span class="hint">按句子在回答中的功能分三类（组织句、客套话等不高亮）。勾选 = 当前这条回答里显示这一类；滑块 = 这一类显示前 X% 重要的句子，对所有回答生效</span></h3>
+      <div id="catPanel"></div>
+    </section>
+    <section>
+      <label class="row"><input type="checkbox" id="foldToggle"> 只看高亮（折叠其余句子）</label>
+      <label class="row"><input type="checkbox" id="labelToggle"> 在每句前显示模型给的类别和重要度</label>
+    </section>
+    <section>
+      <h3>回看融合 <span class="hint">旧回答的高亮 = AI 判断 + 你的注视</span></h3>
+      <div class="slider-row">
+        <span>AI</span>
+        <input type="range" id="alphaSlider" min="0" max="100" value="50">
+        <span>注视</span>
+      </div>
+      <div class="hint" id="alphaText">融合权重：注视占 50%</div>
+      <div class="legend">
+        <div><span class="sw read"></span>读过的重点</div>
+        <div><span class="sw skipped"></span>漏读的重点</div>
+        <div><span class="sw personal"></span>你自己关注的句子</div>
+      </div>
+    </section>
+    <section>
+      <h3>我的阅读画像 <span class="hint">根据注视自动统计，跨会话累积；每项都可以手动改，手动设置优先</span></h3>
+      <div id="profilePanel"></div>
+      <div class="row" style="margin-top:6px"><button id="btnResetProfile" class="small">清空自动统计</button><button id="btnClearEdit" class="small">清除手动设置</button></div>
+    </section>
+  </aside>
+
+  <main id="chatCol">
+    <div id="chatWrap">
+      <div id="chat"></div>
+      <canvas id="heatbar" title="高能进度条：注视热度。点击跳转"></canvas>
+    </div>
+    <div id="composer">
+      <textarea id="input" rows="2" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
+      <button id="btnSend" class="primary">发送</button>
+    </div>
+  </main>
+</div>
+
+<div id="gazeDot"></div>
+
+<!-- 设置 -->
+<div class="modal" id="settingsModal">
+  <div class="modal-box">
+    <h2>设置</h2>
+    <h4>模型接口</h4>
+    <label>接口类型
+      <select id="sProvider">
+        <option value="openai">OpenAI 兼容（vLLM / Ollama / OpenAI / DeepSeek / 通义 等）</option>
+        <option value="anthropic">Anthropic（Claude）</option>
+      </select>
+    </label>
+    <label>API 地址 <span class="hint" id="baseHint"></span>
+      <input id="sBase" placeholder="http://localhost:8001/v1">
+    </label>
+    <label>API Key <span class="hint">本地模型可留空</span>
+      <input id="sKey" type="password" autocomplete="off">
+    </label>
+    <label class="row"><input type="checkbox" id="sRememberKey"> 在本浏览器记住 key（不勾选则刷新后需重新填写）</label>
+    <label>模型名
+      <input id="sModel" placeholder="Qwen2.5-32B-Instruct">
+    </label>
+    <label class="row"><input type="checkbox" id="sProxy" checked> 通过本地服务器转发请求（推荐，避免跨域问题）</label>
+    <div class="row"><button id="btnTest" class="small">测试连接</button><span id="testResult" class="hint"></span></div>
+
+    <h4>注视来源</h4>
+    <label>
+      <select id="sGaze">
+        <option value="mouse">鼠标当注视（调试用）</option>
+        <option value="webgazer">网页摄像头（WebGazer）</option>
+        <option value="external">外接眼动仪（经 server.py 的 UDP 端口）</option>
+      </select>
+    </label>
+    <label class="row"><input type="checkbox" id="sAutoSpeed" checked> 根据你自己的注视数据自动校准阅读速度（推荐）</label>
+    <div class="grid2">
+      <label>中文阅读速度（字/分钟）<input id="sCjk" type="number" min="100" max="1500"></label>
+      <label>英文阅读速度（词/分钟）<input id="sLatin" type="number" min="80" max="800"></label>
+    </div>
+
+    <h4>实验条件</h4>
+    <label>高亮模式
+      <select id="sMode">
+        <option value="fused">融合注视（完整系统）</option>
+        <option value="ai">仅 AI 高亮（对照，像 Scim）</option>
+        <option value="none">无高亮（对照）</option>
+      </select>
+    </label>
+    <label class="row"><input type="checkbox" id="sPersonalize" checked> 用阅读画像个性化（选类别、回答写法）</label>
+    <label class="row"><input type="checkbox" id="sNextTurn" checked> 把上一轮的注视（细读 / 漏读）交给下一轮</label>
+    <label class="row"><input type="checkbox" id="sLatestFuse"> 最新一轮也实时显示注视状态（默认只在回看时显示）</label>
+
+    <div class="modal-actions">
+      <button id="btnSettingsClose" class="primary">保存并关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 校准 -->
+<div id="calibOverlay">
+  <div id="calibMsg">请注视每个圆点并点击 3 次，直到它变绿。全部变绿后校准完成。<br><button id="btnCalibDone" class="small">完成 / 跳过</button></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
