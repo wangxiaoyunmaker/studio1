@@ -26,6 +26,9 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
 GAZE_UDP_PORT = int(os.environ.get("GAZE_UDP_PORT", "8765"))
+MODEL_BASE = os.environ.get("GH_MODEL_BASE", "").rstrip("/")
+MODEL_KEY = os.environ.get("GH_MODEL_KEY", "")
+MODEL_NAME = os.environ.get("GH_MODEL_NAME", "Qwen2.5-32B-Instruct")
 
 # 转发时保留的请求头（小写）
 FORWARD_HEADERS = {
@@ -75,6 +78,16 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ---------- 外接眼动仪 -> 网页 ----------
     def do_GET(self):
+        if self.path == "/runtime-config":
+            data = json.dumps({"base": MODEL_BASE, "model": MODEL_NAME,
+                               "stream": True, "contextWindow": 12288,
+                               "serverKey": bool(MODEL_KEY)}, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.startswith("/gaze-stream"):
             q = queue.Queue(maxsize=200)
             with _gaze_lock:
@@ -114,6 +127,9 @@ class Handler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(length) if length else b""
         headers = {k: v for k, v in self.headers.items() if k.lower() in FORWARD_HEADERS}
+        if MODEL_KEY and MODEL_BASE and target == MODEL_BASE + "/chat/completions":
+            headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+            headers["Authorization"] = "Bearer " + MODEL_KEY
         req = urllib.request.Request(target, data=body, headers=headers, method="POST")
         try:
             resp = urllib.request.urlopen(req, timeout=600)

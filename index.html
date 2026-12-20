@@ -12,27 +12,36 @@
   <div class="brand">注视荧光笔 <span class="sub">Gaze Highlighter</span></div>
   <div class="gaze-status" id="gazeStatus"><span class="dot"></span><span id="gazeStatusText">注视：未开启</span></div>
   <div class="top-actions">
-    <button id="btnGazeToggle" title="开始或停止记录注视">开始记录注视</button>
-    <button id="btnCalibrate" title="摄像头眼动校准">校准</button>
-    <button id="btnDot" title="显示注视点">注视点</button>
-    <button id="btnExport" title="导出逐句数据（JSON）">导出数据</button>
-    <button id="btnNew" title="开始新对话（保留阅读画像）">新对话</button>
-    <button id="btnSettings" class="primary">设置</button>
+    <button id="btnGazeToggle" class="icon-button" data-tooltip="开始记录注视" aria-label="开始记录注视" aria-pressed="false">
+      <svg class="record-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
+      <svg class="stop-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <button id="btnCalibrate" class="icon-button" data-tooltip="校准眼动" aria-label="摄像头眼动校准">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H5v4m10-4h4v4M5 15v4h4m10-4v4h-4"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
+    </button>
+    <button id="btnDot" class="icon-button" data-tooltip="显示注视点" aria-label="显示注视点" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.7"/></svg>
+    </button>
+    <button id="btnExport" class="icon-button" data-tooltip="导出数据" aria-label="导出逐句数据">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 15v4h14v-4"/></svg>
+    </button>
+    <button id="btnSettings" class="icon-button primary" data-tooltip="设置" aria-label="设置">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9L19 5.1l2 3.5-1.7 2v2.8l1.7 2-2 3.5-2.4-1.3-2 .9L14 21h-4l-.6-2.5-2-.9L5 18.9l-2-3.5 1.7-2v-2.8L3 8.6l2-3.5 2.4 1.3 2-.9L10 3Z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
   </div>
 </header>
 
 <div id="layout">
   <aside id="sidebar">
     <section>
-      <h3>高亮类别 <span class="hint">按句子在回答中的功能分三类（组织句、客套话等不高亮）。勾选 = 当前这条回答里显示这一类；滑块 = 这一类显示前 X% 重要的句子，对所有回答生效</span></h3>
+      <h3>全局高亮 <span class="hint">按任务相关性精选重点，向右逐步增加相关内容。</span></h3>
       <div id="catPanel"></div>
     </section>
     <section>
       <label class="row"><input type="checkbox" id="foldToggle"> 只看高亮（折叠其余句子）</label>
-      <label class="row"><input type="checkbox" id="labelToggle"> 在每句前显示模型给的类别和重要度</label>
     </section>
     <section>
-      <h3>回看融合 <span class="hint">旧回答的高亮 = AI 判断 + 你的注视</span></h3>
+      <h3>回看提示 <span class="hint">根据内容重要度和先前的阅读记录排序</span></h3>
       <div class="slider-row">
         <span>AI</span>
         <input type="range" id="alphaSlider" min="0" max="100" value="50">
@@ -40,15 +49,15 @@
       </div>
       <div class="hint" id="alphaText">融合权重：注视占 50%</div>
       <div class="legend">
-        <div><span class="sw read"></span>读过的重点</div>
-        <div><span class="sw skipped"></span>漏读的重点</div>
-        <div><span class="sw personal"></span>你自己关注的句子</div>
+
+        <div><span class="sw skipped"></span>先前可能略过的内容</div>
+        <div>选中文字可手动划线</div>
       </div>
     </section>
     <section>
-      <h3>我的阅读画像 <span class="hint">根据注视自动统计，跨会话累积；每项都可以手动改，手动设置优先</span></h3>
+      <h3>我的阅读画像 <span class="hint">根据阅读反馈自动更新</span></h3>
       <div id="profilePanel"></div>
-      <div class="row" style="margin-top:6px"><button id="btnResetProfile" class="small">清空自动统计</button><button id="btnClearEdit" class="small">清除手动设置</button></div>
+      <button id="btnResetProfile" class="small">重置画像</button>
     </section>
   </aside>
 
@@ -88,6 +97,7 @@
       <input id="sModel" placeholder="Qwen2.5-32B-Instruct">
     </label>
     <label class="row"><input type="checkbox" id="sProxy" checked> 通过本地服务器转发请求（推荐，避免跨域问题）</label>
+    <label class="row"><input type="checkbox" id="sStream" checked> 流式输出（回答逐步出现）</label>
     <div class="row"><button id="btnTest" class="small">测试连接</button><span id="testResult" class="hint"></span></div>
 
     <h4>注视来源</h4>
@@ -114,7 +124,7 @@
     </label>
     <label class="row"><input type="checkbox" id="sPersonalize" checked> 用阅读画像个性化（选类别、回答写法）</label>
     <label class="row"><input type="checkbox" id="sNextTurn" checked> 把上一轮的注视（细读 / 漏读）交给下一轮</label>
-    <label class="row"><input type="checkbox" id="sLatestFuse"> 最新一轮也实时显示注视状态（默认只在回看时显示）</label>
+    <label class="row"><input type="checkbox" id="sLatestFuse"> 实验：最新回答也显示可能略过的提示</label>
 
     <div class="modal-actions">
       <button id="btnSettingsClose" class="primary">保存并关闭</button>
@@ -127,6 +137,10 @@
   <div id="calibMsg">请注视每个圆点并点击 3 次，直到它变绿。全部变绿后校准完成。<br><button id="btnCalibDone" class="small">完成 / 跳过</button></div>
 </div>
 
+<script src="reading-cues.js"></script>
+<script src="task-reading.js"></script>
 <script src="app.js"></script>
+<script src="timeline.js"></script>
+<script src="annotations.js"></script>
 </body>
 </html>
